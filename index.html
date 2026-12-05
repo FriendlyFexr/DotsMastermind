@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dots Mastermind</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --line: #d9d6cc;
+    --red: #e5484d; --blue: #3e63dd; --board: #fbfaf6; --grid: #cfcbbd; --accent: #1d1d1b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9b9a92; --line: #34332f;
+            --board: #1a1a18; --grid: #3a3934; --accent: #ecebe6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-bottom: 12px; }
+  .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  select, button { font: inherit; color: var(--ink); background: var(--panel);
+                   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  button { cursor: pointer; font-weight: 600; background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  button:disabled, select:disabled { opacity: .5; cursor: default; }
+  .full { grid-column: 1 / -1; }
+  .scores { display: flex; justify-content: space-between; align-items: center; margin: 14px 2px 8px; }
+  .score { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .score .dot { width: 14px; height: 14px; border-radius: 50%; }
+  .score .num { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .score.turn .dot { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); }
+  #red { color: var(--red); } #red .dot { background: var(--red); }
+  #blue { color: var(--blue); } #blue .dot { background: var(--blue); }
+  #red .lbl, #blue .lbl { color: var(--ink); }
+  #boardWrap { width: 100%; }
+  canvas { width: 100%; display: block; border-radius: 10px; background: var(--board);
+           border: 1px solid var(--line); touch-action: manipulation; }
+  #status { margin-top: 12px; min-height: 22px; font-weight: 600; }
+  #info { margin-top: 2px; color: var(--muted); font-size: 13px; min-height: 18px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; display: none; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .1s; }
+  details { margin-top: 14px; color: var(--muted); font-size: 13px; }
+  details summary { cursor: pointer; }
+  details p { margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dots Mastermind</h1>
+  <p class="sub">Play Dots (Tochki) against a self-trained neural network.</p>
+
+  <div class="panel">
+    <div class="controls">
+      <label class="full">Bot (from the Bots folder)
+        <select id="botSel" disabled><option>Loading bot list…</option></select>
+      </label>
+      <label>You play
+        <select id="sideSel">
+          <option value="1">Red (moves first)</option>
+          <option value="-1">Blue (moves second)</option>
+        </select>
+      </label>
+      <label>Bot strength
+        <select id="simSel">
+          <option value="0">Instant (policy only)</option>
+          <option value="30">Light (30 sims)</option>
+          <option value="100" selected>Normal (100 sims)</option>
+          <option value="400">Strong (400 sims)</option>
+        </select>
+      </label>
+      <button id="newBtn" class="full" disabled>New game</button>
+    </div>
+
+    <div class="scores">
+      <div class="score" id="red"><span class="dot"></span><span class="lbl">Red</span><span class="num" id="redN">0</span></div>
+      <div class="score" id="blue"><span class="num" id="blueN">0</span><span class="lbl">Blue</span><span class="dot"></span></div>
+    </div>
+
+    <div id="boardWrap"><canvas id="cv"></canvas></div>
+    <div class="bar" id="bar"><i id="barI"></i></div>
+    <div id="status">Pick a bot to start.</div>
+    <div id="info"></div>
+  </div>
+
+  <details>
+    <summary>Rules</summary>
+    <p>Players take turns placing a dot on any empty intersection. Surround enemy dots with an
+    unbroken loop of your own dots (neighbouring dots may touch diagonally) to capture them. The
+    enclosed area is then dead and nobody can play there. Dots on the board edge can't be captured.
+    When no moves are left, whoever captured more dots wins.</p>
+  </details>
+</main>
+
+<script>
+// =============================================================================
+// Core: game, network, search (no DOM access in this part)
+// =============================================================================
+const NEIGH8 = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+const NEIGH4 = [[1,0],[-1,0],[0,1],[0,-1]];
+
+class Game {
+  constructor(n) {
+    this.n = n;
+    this.board = new Int8Array(n * n);   // 0 empty, 1 red, -1 blue
+    this.dead = new Uint8Array(n * n);   // captured dots + enclosed territory
+    this.owner = new Int8Array(n * n);   // who captured a dead cell (display only)
+    this.caps = [0, 0];                  // [red, blue]: enemy dots captured
+    this.player = 1;
+    this.last = -1;
+    this.moves = 0;
+  }
+  copy() {
+    const g = new Game(this.n);
+    g.board.set(this.board); g.dead.set(this.dead); g.owner.set(this.owner);
+    g.caps = this.caps.slice();
+    g.player = this.player; g.last = this.last; g.moves = this.moves;
+    return g;
+  }
+  cap(p) { return this.caps[p === 1 ? 0 : 1]; }
+  legalMask() {
+    const m = new Uint8Array(this.n * this.n);
+    for (let i = 0; i < m.length; i++) m[i] = (this.board[i] === 0 && !this.dead[i]) ? 1 : 0;
+    return m;
+  }
+  hasMoves() {
+    for (let i = 0; i < this.board.length; i++) if (this.board[i] === 0 && !this.dead[i]) return true;
+    return false;
+  }
+  isOver() { return !this.hasMoves(); }
+  // Cells (not blockers) that cannot reach the border via 4-connected steps.
+  enclosed(blockers) {
+    const n = this.n, seen = Uint8Array.from(blockers), stack = [];
+    const push = (r, c) => { const k = r * n + c; if (!seen[k]) { seen[k] = 1; stack.push(k); } };
+    for (let i = 0; i < n; i++) { push(0, i); push(n - 1, i); push(i, 0); push(i, n - 1); }
+    while (stack.length) {
+      const k = stack.pop(), r = (k / n) | 0, c = k % n;
+      for (const [dr, dc] of NEIGH4) {
+        const rr = r + dr, cc = c + dc;
+        if (rr >= 0 && rr < n && cc >= 0 && cc < n) push(rr, cc);
+      }
+    }
+    const out = new Uint8Array(n * n);
+    for (let i = 0; i < out.length; i++) out[i] = seen[i] ? 0 : 1;
+    return out;
+  }
+  play(a) {
+    const n = this.n, r = (a / n) | 0, c = a % n, p = this.player;
+    this.board[a] = p;
+    const mine = new Uint8Array(n * n);
+    for (let i = 0; i < mine.length; i++) mine[i] = (this.board[i] === p && !this.dead[i]) ? 1 : 0;
+    let cnt = 0;
+    for (const [dr, dc] of NEIGH8) {
+      const rr = r + dr, cc = c + dc;
+      if (rr >= 0 && rr < n && cc >= 0 && cc < n && mine[rr * n + cc]) cnt++;
+    }
+    if (cnt >= 2) {
+      const after = this.enclosed(mine);
+      const wo = Uint8Array.from(mine); wo[a] = 0;
+      const before = this.enclosed(wo);
+      let k = 0;
+      const area = [];
+      for (let i = 0; i < after.length; i++) {
+        if (after[i] && !before[i]) {
+          area.push(i);
+          if (this.board[i] === -p && !this.dead[i]) k++;
+        }
+      }
+      if (k) {
+        this.caps[p === 1 ? 0 : 1] += k;
+        for (const i of area) { this.dead[i] = 1; this.owner[i] = p; }
+      }
+    }
+    this.last = a;
+    this.player = -p;
+    this.moves++;
+  }
+  result(p) { return Math.tanh((this.cap(p) - this.cap(-p)) / 2); }
+  // Planes from the perspective of the player to move: 5 x n x n
+  encode() {
+    const n = this.n, nn = n * n, p = this.player, x = new Float32Array(5 * nn);
+    const diff = (this.cap(p) - this.cap(-p)) / 5;
+    for (let i = 0; i < nn; i++) {
+      const act = !this.dead[i];
+      x[i] = (this.board[i] === p && act) ? 1 : 0;
+      x[nn + i] = (this.board[i] === -p && act) ? 1 : 0;
+      x[2 * nn + i] = this.dead[i] ? 1 : 0;
+      x[4 * nn + i] = diff;
+    }
+    if (this.last >= 0) x[3 * nn + this.last] = 1;
+    return x;
+  }
+}
+
+class Net {
+  constructor(d) {
+    if (d.format !== "dots-net-v1") throw new Error("Unsupported bot file format");
+    this.n = d.size; this.ch = d.channels; this.iteration = d.iteration || 0;
+    const T = (e) => ({ w: Float32Array.from(e.w), b: Float32Array.from(e.b), shape: e.shape });
+    this.stem = T(d.stem);
+    this.res = d.res.map(r => ({ c1: T(r.c1), c2: T(r.c2) }));
+    this.pconv = T(d.pconv); this.pfc = T(d.pfc);
+    this.vconv = T(d.vconv); this.vfc1 = T(d.vfc1); this.vfc2 = T(d.vfc2);
+  }
+  // out[o] = bias + sum_i w[o,i,ky,kx] * in[i] (zero padded), optionally ReLU
+  conv3(x, cin, L, relu) {
+    const n = this.n, nn = n * n, cout = L.shape[0], w = L.w, out = new Float32Array(cout * nn);
+    for (let o = 0; o < cout; o++) {
+      const base = o * nn, bo = L.b[o];
+      for (let k = 0; k < nn; k++) out[base + k] = bo;
+      for (let i = 0; i < cin; i++) {
+        const xi = i * nn, wi = (o * cin + i) * 9;
+        for (let ky = 0; ky < 3; ky++) {
+          const dy = ky - 1;
+          const y0 = Math.max(0, -dy), y1 = Math.min(n, n - dy);
+          for (let kx = 0; kx < 3; kx++) {
+            const wv = w[wi + ky * 3 + kx], dx = kx - 1;
+            if (wv === 0) continue;
+            const x0 = Math.max(0, -dx), x1 = Math.min(n, n - dx);
+            for (let y = y0; y < y1; y++) {
+              const ro = base + y * n, ri = xi + (y + dy) * n + dx;
+              for (let xx = x0; xx < x1; xx++) out[ro + xx] += wv * x[ri + xx];
+            }
+          }
+        }
+      }
+      if (relu) for (let k = 0; k < nn; k++) if (out[base + k] < 0) out[base + k] = 0;
+    }
+    return out;
+  }
+  conv1(x, cin, L, relu) {
+    const nn = this.n * this.n, cout = L.shape[0], out = new Float32Array(cout * nn);
+    for (let o = 0; o < cout; o++) {
+      const base = o * nn, bo = L.b[o];
+      for (let k = 0; k < nn; k++) out[base + k] = bo;
+      for (let i = 0; i < cin; i++) {
+        const wv = L.w[o * cin + i], xi = i * nn;
+        for (let k = 0; k < nn; k++) out[base + k] += wv * x[xi + k];
+      }
+      if (relu) for (let k = 0; k < nn; k++) if (out[base + k] < 0) out[base + k] = 0;
+    }
+    return out;
+  }
+  linear(x, L, relu) {
+    const [outN, inN] = L.shape, out = new Float32Array(outN);
+    for (let o = 0; o < outN; o++) {
+      let s = L.b[o]; const wo = o * inN;
+      for (let i = 0; i < inN; i++) s += L.w[wo + i] * x[i];
+      out[o] = relu && s < 0 ? 0 : s;
+    }
+    return out;
+  }
+  forward(planes) {
+    const ch = this.ch;
+    let h = this.conv3(planes, 5, this.stem, true);
+    for (const r of this.res) {
+      const y = this.conv3(this.conv3(h, ch, r.c1, true), ch, r.c2, false);
+      for (let k = 0; k < h.length; k++) { const s = h[k] + y[k]; h[k] = s > 0 ? s : 0; }
+    }
+    const logits = this.linear(this.conv1(h, ch, this.pconv, true), this.pfc, false);
+    const v1 = this.linear(this.conv1(h, ch, this.vconv, true), this.vfc1, true);
+    const v = Math.tanh(this.linear(v1, this.vfc2, false)[0]);
+    return { logits, v };
+  }
+  // Masked softmax policy + value for a game state
+  evaluate(game) {
+    const { logits, v } = this.forward(game.encode());
+    const legal = game.legalMask(), P = new Float32Array(logits.length);
+    let mx = -Infinity;
+    for (let i = 0; i < P.length; i++) if (legal[i] && logits[i] > mx) mx = logits[i];
+    let sum = 0;
+    for (let i = 0; i < P.length; i++) if (legal[i]) { P[i] = Math.exp(logits[i] - mx); sum += P[i]; }
+    for (let i = 0; i < P.length; i++) P[i] /= sum || 1;
+    return { P, v };
+  }
+}
+
+class Node {
+  constructor(state) {
+    this.state = state;
+    this.legal = state.legalMask();
+    this.terminal = !state.hasMoves();
+    this.tval = this.terminal ? state.result(state.player) : 0;
+    const size = state.n * state.n;
+    this.P = null;
+    this.N = new Float32Array(size);
+    this.W = new Float32Array(size);
+    this.total = 0;
+    this.children = new Map();
+  }
+  select(cpuct) {
+    const sq = Math.sqrt(this.total + 1);
+    let best = -1, bestScore = -Infinity;
+    for (let a = 0; a < this.legal.length; a++) {
+      if (!this.legal[a]) continue;
+      const q = this.N[a] > 0 ? this.W[a] / this.N[a] : 0;
+      const s = q + cpuct * this.P[a] * sq / (1 + this.N[a]);
+      if (s > bestScore) { bestScore = s; best = a; }
+    }
+    return best;
+  }
+}
+
+function backup(path, v) {
+  for (let i = path.length - 1; i >= 0; i--) {
+    v = -v;
+    const [node, a] = path[i];
+    node.N[a] += 1; node.W[a] += v; node.total += 1;
+  }
+}
+
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// Returns { move, value } where value is the bot's evaluation (-1..1) of its own position.
+async function chooseMove(game, net, sims, onProgress, cpuct = 1.5) {
+  const root = new Node(game.copy());
+  const ev = net.evaluate(root.state);
+  root.P = ev.P;
+  if (sims <= 0) {
+    let best = -1;
+    for (let a = 0; a < ev.P.length; a++) if (root.legal[a] && (best < 0 || ev.P[a] > ev.P[best])) best = a;
+    return { move: best, value: ev.v, root };
+  }
+  for (let s = 0; s < sims; s++) {
+    let node = root; const path = [];
+    for (;;) {
+      if (node.terminal) { backup(path, node.tval); break; }
+      const a = node.select(cpuct);
+      path.push([node, a]);
+      let child = node.children.get(a);
+      if (!child) {
+        const st = node.state.copy(); st.play(a);
+        child = new Node(st); node.children.set(a, child);
+        if (child.terminal) backup(path, child.tval);
+        else { const e = net.evaluate(st); child.P = e.P; backup(path, e.v); }
+        break;
+      }
+      node = child;
+    }
+    if (s % 4 === 3) { if (onProgress) onProgress((s + 1) / sims); await tick(); }
+  }
+  let best = -1, wsum = 0;
+  for (let a = 0; a < root.N.length; a++) {
+    wsum += root.W[a];
+    if (root.legal[a] && (best < 0 || root.N[a] > root.N[best])) best = a;
+  }
+  return { move: best, value: root.total ? wsum / root.total : ev.v, root };
+}
+
+// ===== UI =====
+const $ = (id) => document.getElementById(id);
+const COLORS = { 1: "#e5484d", "-1": "#3e63dd" };
+const cache = new Map();           // file name -> Net
+let botFiles = [], net = null, game = null, human = 1, busy = false, over = false;
+let hover = -1, token = 0;
+
+// ---------- Bot list: Bots/index.json, falling back to the GitHub API ----------
+function natural(a, b) { return a.localeCompare(b, undefined, { numeric: true }); }
+
+async function listBots() {
+  try {
+    const r = await fetch("Bots/index.json", { cache: "no-store" });
+    if (r.ok) {
+      const j = await r.json();
+      const arr = Array.isArray(j) ? j : j.files;
+      if (arr && arr.length) return arr.filter(f => /\.json$/i.test(f) && f !== "index.json").sort(natural);
+    }
+  } catch (e) { /* fall through */ }
+  const q = new URLSearchParams(location.search).get("repo");
+  let owner, repo;
+  if (q && q.includes("/")) [owner, repo] = q.split("/");
+  else if (location.hostname.endsWith(".github.io")) {
+    owner = location.hostname.split(".")[0];
+    repo = location.pathname.split("/").filter(Boolean)[0] || location.hostname;
+  }
+  if (owner && repo) {
+    const r = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/Bots`);
+    if (r.ok) {
+      const j = await r.json();
+      return j.filter(f => f.type === "file" && /\.json$/i.test(f.name) && f.name !== "index.json")
+              .map(f => f.name).sort(natural);
+    }
+  }
+  throw new Error("no bots found");
+}
+
+function label(f) {
+  const s = f.replace(/\.json$/i, "");
+  return /^\d+$/.test(s) ? `Iteration ${s}` : s;
+}
+
+async function loadNet(file) {
+  if (cache.has(file)) return cache.get(file);
+  const r = await fetch("Bots/" + encodeURIComponent(file));
+  if (!r.ok) throw new Error(`Could not load Bots/${file} (${r.status})`);
+  const n = new Net(await r.json());
+  cache.set(file, n);
+  return n;
+}
+
+// ---------- Rendering ----------
+const cv = $("cv"), ctx = cv.getContext("2d");
+let cell = 40, margin = 40, cssSize = 400;
+
+function layout() {
+  if (!game) return;
+  const n = game.n, dpr = window.devicePixelRatio || 1;
+  cssSize = Math.min($("boardWrap").clientWidth, 600);
+  cell = cssSize / (n + 1); margin = cell;
+  cv.style.height = cssSize + "px";
+  cv.width = Math.round(cssSize * dpr); cv.height = Math.round(cssSize * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+function draw() {
+  if (!game) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
+  const n = game.n, g = game;
+  ctx.clearRect(0, 0, cssSize, cssSize);
+  const px = (i) => margin + i * cell;
+
+  // grid
+  ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    ctx.moveTo(px(i), px(0)); ctx.lineTo(px(i), px(n - 1));
+    ctx.moveTo(px(0), px(i)); ctx.lineTo(px(n - 1), px(i));
+  }
+  ctx.stroke();
+
+  // dead territory tint
+  for (let i = 0; i < n * n; i++) {
+    if (!g.dead[i]) continue;
+    const r = (i / n) | 0, c = i % n, o = g.owner[i];
+    ctx.fillStyle = o === 1 ? "rgba(229,72,77,0.18)" : "rgba(62,99,221,0.18)";
+    ctx.fillRect(px(c) - cell / 2, px(r) - cell / 2, cell, cell);
+  }
+
+  // links between neighbouring live dots of the same colour
+  ctx.lineWidth = Math.max(2, cell * 0.07); ctx.lineCap = "round";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const i = r * n + c, b = g.board[i];
+    if (!b || g.dead[i]) continue;
+    ctx.strokeStyle = COLORS[b];
+    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+      const j = rr * n + cc;
+      if (g.board[j] === b && !g.dead[j]) {
+        ctx.beginPath(); ctx.moveTo(px(c), px(r)); ctx.lineTo(px(cc), px(rr)); ctx.stroke();
+      }
+    }
+  }
+
+  // dots
+  const rad = cell * 0.27;
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const i = r * n + c, b = g.board[i];
+    if (!b) continue;
+    ctx.beginPath(); ctx.arc(px(c), px(r), g.dead[i] ? rad * 0.7 : rad, 0, Math.PI * 2);
+    if (g.dead[i]) { ctx.strokeStyle = COLORS[b]; ctx.lineWidth = 2; ctx.globalAlpha = 0.55; ctx.stroke(); ctx.globalAlpha = 1; }
+    else { ctx.fillStyle = COLORS[b]; ctx.fill(); }
+  }
+
+  // last move marker
+  if (g.last >= 0) {
+    const r = (g.last / n) | 0, c = g.last % n;
+    ctx.beginPath(); ctx.arc(px(c), px(r), rad + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.stroke();
+  }
+
+  // hover ghost
+  if (hover >= 0 && !busy && !over && g.player === human && g.board[hover] === 0 && !g.dead[hover]) {
+    const r = (hover / n) | 0, c = hover % n;
+    ctx.beginPath(); ctx.arc(px(c), px(r), rad, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.4; ctx.fillStyle = COLORS[human]; ctx.fill(); ctx.globalAlpha = 1;
+  }
+}
+
+function updateScores() {
+  $("redN").textContent = game ? game.cap(1) : 0;
+  $("blueN").textContent = game ? game.cap(-1) : 0;
+  $("red").classList.toggle("turn", !!game && !over && game.player === 1);
+  $("blue").classList.toggle("turn", !!game && !over && game.player === -1);
+}
+
+function setStatus(s, info) { $("status").textContent = s; if (info !== undefined) $("info").textContent = info; }
+
+// ---------- Game flow ----------
+function pickCell(ev) {
+  const rect = cv.getBoundingClientRect();
+  const x = (ev.clientX - rect.left) * (cssSize / rect.width);
+  const y = (ev.clientY - rect.top) * (cssSize / rect.height);
+  const c = Math.round((x - margin) / cell), r = Math.round((y - margin) / cell);
+  if (r < 0 || c < 0 || r >= game.n || c >= game.n) return -1;
+  return r * game.n + c;
+}
+
+function finish() {
+  over = true; updateScores();
+  const d = game.cap(human) - game.cap(-human);
+  setStatus(d > 0 ? "You win! 🎉" : d < 0 ? "The bot wins." : "It's a draw.",
+            `Final captures: Red ${game.cap(1)} – Blue ${game.cap(-1)}`);
+  draw();
+}
+
+async function botTurn() {
+  const my = ++token;
+  busy = true; updateScores();
+  const sims = +$("simSel").value, bar = $("bar"), barI = $("barI");
+  setStatus("Bot is thinking…", "");
+  if (sims > 0) { bar.style.display = "block"; barI.style.width = "0"; }
+  await tick();
+  const res = await chooseMove(game, net, sims, (f) => { if (my === token) barI.style.width = (f * 100) + "%"; });
+  bar.style.display = "none";
+  if (my !== token) return;              // game was reset meanwhile
+  game.play(res.move);
+  busy = false;
+  const pct = Math.round((res.value + 1) * 50);
+  if (game.isOver()) { finish(); return; }
+  updateScores(); draw();
+  setStatus("Your move.", `Bot's estimate of its own chances: ${pct}%`);
+}
+
+async function humanMove(a) {
+  game.play(a); draw(); updateScores();
+  if (game.isOver()) { finish(); return; }
+  await botTurn();
+}
+
+function newGame() {
+  token++; busy = false; over = false; hover = -1;
+  human = +$("sideSel").value;
+  game = new Game(net.n);
+  layout(); draw(); updateScores();
+  if (game.player !== human) botTurn();
+  else setStatus("Your move.", `Board ${net.n}×${net.n} · bot trained for ${net.iteration} iterations`);
+}
+
+async function selectBot(file) {
+  $("newBtn").disabled = true; $("botSel").disabled = true;
+  token++; busy = true;
+  setStatus(`Loading ${label(file)}…`, "");
+  try {
+    net = await loadNet(file);
+  } catch (e) {
+    setStatus("Couldn't load that bot.", String(e.message || e));
+    $("botSel").disabled = false; busy = false; return;
+  }
+  $("botSel").disabled = false; $("newBtn").disabled = false;
+  newGame();
+}
+
+cv.addEventListener("mousemove", (e) => { if (!game) return; const h = pickCell(e); if (h !== hover) { hover = h; draw(); } });
+cv.addEventListener("mouseleave", () => { hover = -1; draw(); });
+cv.addEventListener("click", (e) => {
+  if (!game || busy || over || game.player !== human) return;
+  const a = pickCell(e);
+  if (a < 0 || game.board[a] !== 0 || game.dead[a]) return;
+  humanMove(a);
+});
+$("newBtn").addEventListener("click", () => net && newGame());
+$("sideSel").addEventListener("change", () => net && newGame());
+$("botSel").addEventListener("change", (e) => selectBot(e.target.value));
+window.addEventListener("resize", () => { layout(); draw(); });
+
+(async function init() {
+  try {
+    botFiles = await listBots();
+    const sel = $("botSel"); sel.innerHTML = "";
+    for (const f of botFiles) { const o = document.createElement("option"); o.value = f; o.textContent = label(f); sel.appendChild(o); }
+    // default to the most recent bot
+    sel.value = botFiles[botFiles.length - 1];
+    sel.disabled = false;
+    selectBot(sel.value);
+  } catch (e) {
+    $("botSel").innerHTML = "<option>No bots found</option>";
+    setStatus("Couldn't read the Bots folder.",
+      "Put .json bots in a Bots folder next to this page (run export_bots.py to create Bots/index.json). " +
+      "Opening the file directly from disk won't work – use GitHub Pages or `python -m http.server`.");
+  }
+})();
+</script>
+</body>
+</html>
