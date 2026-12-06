@@ -35,7 +35,38 @@
   #red { color: var(--red); } #red .dot { background: var(--red); }
   #blue { color: var(--blue); } #blue .dot { background: var(--blue); }
   #red .lbl, #blue .lbl { color: var(--ink); }
-  #boardWrap { width: 100%; }
+  #boardWrap { width: 100%; display: flex; gap: 10px; align-items: stretch; }
+  #cvWrap { flex: 1; min-width: 0; }
+  #evalbar { position: relative; width: 28px; flex: none; border-radius: 8px; overflow: hidden;
+             background: var(--blue); border: 1px solid var(--line); }
+  #evalRed { position: absolute; left: 0; right: 0; bottom: 0; height: 50%; background: var(--red);
+             transition: height .6s cubic-bezier(.2,.8,.2,1); }
+  #evalMid { position: absolute; left: 0; right: 0; top: 50%; border-top: 1px dashed rgba(255,255,255,.55); }
+  #evalbar span { position: absolute; left: 0; right: 0; text-align: center; color: #fff; font-size: 11px;
+                  font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+  #evalBluePct { top: 4px; } #evalRedPct { bottom: 4px; }
+  .evalcap { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .actions button { flex: 1; min-width: 120px; }
+  button.ghost { background: var(--panel); color: var(--ink); border-color: var(--line); }
+  button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+  #review { margin-top: 14px; }
+  #review h2 { font-size: 16px; margin: 0 0 8px; }
+  .sumrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
+  .chip { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; color: #fff; }
+  .g-best { background: #2f9e6b; } .g-excellent { background: #52b788; } .g-good { background: #7aa6c2; }
+  .g-inaccuracy { background: #e0a526; } .g-mistake { background: #e8742c; } .g-blunder { background: #d23b3b; }
+  .rv-nav { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+  .rv-nav button { padding: 6px 12px; }
+  #rvDetail { font-size: 14px; }
+  #rvList { max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+  #rvList div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; cursor: pointer;
+                font-size: 13px; border-bottom: 1px solid var(--line); }
+  #rvList div:last-child { border-bottom: 0; }
+  #rvList div.sel { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  #rvList .tag { font-weight: 700; }
+  .t-best { color: #2f9e6b; } .t-excellent { color: #3d9a6d; } .t-good { color: #5b88a6; }
+  .t-inaccuracy { color: #c28a10; } .t-mistake { color: #d2631c; } .t-blunder { color: #d23b3b; }
   canvas { width: 100%; display: block; border-radius: 10px; background: var(--board);
            border: 1px solid var(--line); touch-action: manipulation; }
   #status { margin-top: 12px; min-height: 22px; font-weight: 600; }
@@ -50,7 +81,7 @@
 <body>
 <main>
   <h1>Dots Mastermind</h1>
-  <p class="sub">Playing Dots (Tochki) against a self-trained neural network.</p>
+  <p class="sub">Play Dots (Tochki) against a self-trained neural network.</p>
 
   <div class="panel">
     <div class="controls">
@@ -79,10 +110,41 @@
       <div class="score" id="blue"><span class="num" id="blueN">0</span><span class="lbl">Blue</span><span class="dot"></span></div>
     </div>
 
-    <div id="boardWrap"><canvas id="cv"></canvas></div>
+    <div id="boardWrap">
+      <div id="evalbar" title="The bot's own estimate of the position">
+        <div id="evalRed"></div><div id="evalMid"></div>
+        <span id="evalBluePct">50</span><span id="evalRedPct">50</span>
+      </div>
+      <div id="cvWrap"><canvas id="cv"></canvas></div>
+    </div>
+    <div class="evalcap">Bar = the bot's estimate of each side's winning chances (Blue top, Red bottom).</div>
     <div class="bar" id="bar"><i id="barI"></i></div>
     <div id="status">Pick a bot to start.</div>
     <div id="info"></div>
+    <div id="rvLive" style="display:none">
+      <div class="rv-nav">
+        <button id="rvPrev" class="ghost">‹ Prev</button>
+        <button id="rvNext" class="ghost">Next ›</button>
+        <button id="rvFinal" class="ghost">Final position</button>
+        <span id="rvPos" style="color:var(--muted);font-size:13px"></span>
+      </div>
+      <div id="rvDetail"></div>
+    </div>
+    <div class="actions">
+      <button id="drawBtn" class="ghost" disabled>Offer draw</button>
+      <button id="resignBtn" class="ghost" disabled>Resign</button>
+      <button id="reviewBtn" style="display:none">Review game</button>
+    </div>
+  </div>
+
+  <div class="panel" id="review" style="display:none">
+    <h2>Game review</h2>
+    <div id="rvStatus"></div>
+    <div id="rvBody" style="display:none">
+      <div id="rvSummary"></div>
+      <div class="sumrow" id="rvChips"></div>
+      <div id="rvList"></div>
+    </div>
   </div>
 
   <details>
@@ -352,9 +414,15 @@ async function chooseMove(game, net, sims, onProgress, cpuct = 1.5) {
 // ===== UI =====
 const $ = (id) => document.getElementById(id);
 const COLORS = { 1: "#e5484d", "-1": "#3e63dd" };
+const REVIEW_SIMS = 50;            // search effort per analysed move
+const RESIGN_BELOW = 0.10;         // bot resigns under this estimated win chance
+const DRAW_ACCEPT_BELOW = 0.40;    // bot accepts a draw under this estimated win chance
 const cache = new Map();           // file name -> Net
 let botFiles = [], net = null, game = null, human = 1, busy = false, over = false;
 let hover = -1, token = 0;
+let history = [];                  // { before: Game, a, player } for every move played
+let lowCount = 0, drawBlockUntil = 0, resignTimer = null;
+let review = null, reviewing = false;
 
 // ---------- Bot list: Bots/index.json, falling back to the GitHub API ----------
 function natural(a, b) { return a.localeCompare(b, undefined, { numeric: true }); }
@@ -400,6 +468,22 @@ async function loadNet(file) {
   return n;
 }
 
+// ---------- Helpers ----------
+const coord = (a, n) => String.fromCharCode(65 + (a % n)) + ((a / n | 0) + 1);
+
+// Red's winning chance (0..1) according to the bot's value head.
+function redPctOf(g) {
+  if (!g.hasMoves()) { const d = g.cap(1) - g.cap(-1); return d > 0 ? 1 : d < 0 ? 0 : 0.5; }
+  return (net.evaluate(g).v * g.player + 1) / 2;
+}
+
+function setEval(redPct) {
+  const r = Math.max(0, Math.min(1, redPct));
+  $("evalRed").style.height = (r * 100) + "%";
+  $("evalRedPct").textContent = Math.round(r * 100);
+  $("evalBluePct").textContent = Math.round((1 - r) * 100);
+}
+
 // ---------- Rendering ----------
 const cv = $("cv"), ctx = cv.getContext("2d");
 let cell = 40, margin = 40, cssSize = 400;
@@ -407,7 +491,7 @@ let cell = 40, margin = 40, cssSize = 400;
 function layout() {
   if (!game) return;
   const n = game.n, dpr = window.devicePixelRatio || 1;
-  cssSize = Math.min($("boardWrap").clientWidth, 600);
+  cssSize = Math.min($("cvWrap").clientWidth, 600);
   cell = cssSize / (n + 1); margin = cell;
   cv.style.height = cssSize + "px";
   cv.width = Math.round(cssSize * dpr); cv.height = Math.round(cssSize * dpr);
@@ -415,11 +499,16 @@ function layout() {
 }
 
 function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+const GRADE_COLOR = { best: "#2f9e6b", excellent: "#52b788", good: "#7aa6c2",
+                      inaccuracy: "#e0a526", mistake: "#e8742c", blunder: "#d23b3b" };
+
+function viewGame() { return reviewing && review ? review.items[review.idx].before : game; }
 
 function draw() {
-  if (!game) { ctx.clearRect(0, 0, cv.width, cv.height); return; }
-  const n = game.n, g = game;
-  ctx.clearRect(0, 0, cssSize, cssSize);
+  const g = viewGame();
+  ctx.clearRect(0, 0, cssSize + 2, cssSize + 2);
+  if (!g) return;
+  const n = g.n;
   const px = (i) => margin + i * cell;
 
   // grid
@@ -431,28 +520,20 @@ function draw() {
   }
   ctx.stroke();
 
+  // coordinates
+  ctx.fillStyle = css("--muted"); ctx.font = `${Math.max(9, cell * 0.28)}px system-ui, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let i = 0; i < n; i++) {
+    ctx.fillText(String.fromCharCode(65 + i), px(i), margin * 0.4);
+    ctx.fillText(String(i + 1), margin * 0.4, px(i));
+  }
+
   // dead territory tint
   for (let i = 0; i < n * n; i++) {
     if (!g.dead[i]) continue;
-    const r = (i / n) | 0, c = i % n, o = g.owner[i];
-    ctx.fillStyle = o === 1 ? "rgba(229,72,77,0.18)" : "rgba(62,99,221,0.18)";
+    const r = (i / n) | 0, c = i % n;
+    ctx.fillStyle = g.owner[i] === 1 ? "rgba(229,72,77,0.18)" : "rgba(62,99,221,0.18)";
     ctx.fillRect(px(c) - cell / 2, px(r) - cell / 2, cell, cell);
-  }
-
-  // links between neighbouring live dots of the same colour
-  ctx.lineWidth = Math.max(2, cell * 0.07); ctx.lineCap = "round";
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
-    const i = r * n + c, b = g.board[i];
-    if (!b || g.dead[i]) continue;
-    ctx.strokeStyle = COLORS[b];
-    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
-      const rr = r + dr, cc = c + dc;
-      if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
-      const j = rr * n + cc;
-      if (g.board[j] === b && !g.dead[j]) {
-        ctx.beginPath(); ctx.moveTo(px(c), px(r)); ctx.lineTo(px(cc), px(rr)); ctx.stroke();
-      }
-    }
   }
 
   // dots
@@ -469,11 +550,28 @@ function draw() {
   if (g.last >= 0) {
     const r = (g.last / n) | 0, c = g.last % n;
     ctx.beginPath(); ctx.arc(px(c), px(r), rad + 4, 0, Math.PI * 2);
-    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.globalAlpha = 0.7; ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  // review overlay: the move you played and the bot's preferred move
+  if (reviewing && review) {
+    const it = review.items[review.idx];
+    if (it.best !== it.a) {
+      const r = (it.best / n) | 0, c = it.best % n;
+      ctx.beginPath(); ctx.arc(px(c), px(r), rad, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.22; ctx.fillStyle = "#2f9e6b"; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(px(c), px(r), rad + 6, 0, Math.PI * 2);
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = "#2f9e6b"; ctx.lineWidth = 2.5; ctx.stroke(); ctx.setLineDash([]);
+    }
+    const r = (it.a / n) | 0, c = it.a % n;
+    ctx.beginPath(); ctx.arc(px(c), px(r), rad, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.9; ctx.fillStyle = COLORS[it.player]; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.arc(px(c), px(r), rad + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = it.best === it.a ? "#2f9e6b" : GRADE_COLOR[it.grade.key]; ctx.lineWidth = 3; ctx.stroke();
   }
 
   // hover ghost
-  if (hover >= 0 && !busy && !over && g.player === human && g.board[hover] === 0 && !g.dead[hover]) {
+  if (!reviewing && hover >= 0 && canAct() && g.board[hover] === 0 && !g.dead[hover]) {
     const r = (hover / n) | 0, c = hover % n;
     ctx.beginPath(); ctx.arc(px(c), px(r), rad, 0, Math.PI * 2);
     ctx.globalAlpha = 0.4; ctx.fillStyle = COLORS[human]; ctx.fill(); ctx.globalAlpha = 1;
@@ -489,6 +587,23 @@ function updateScores() {
 
 function setStatus(s, info) { $("status").textContent = s; if (info !== undefined) $("info").textContent = info; }
 
+// ---------- Buttons ----------
+function canAct() { return !!(net && game && !busy && !over && game.player === human); }
+
+function resetResign() {
+  clearTimeout(resignTimer); resignTimer = null;
+  const b = $("resignBtn"); b.textContent = "Resign"; b.classList.remove("danger");
+}
+
+function updateButtons() {
+  const act = canAct();
+  $("drawBtn").disabled = !(act && game.moves >= 2 && game.moves >= drawBlockUntil);
+  $("resignBtn").disabled = !act;
+  if (!act) resetResign();
+  const hasMine = history.some(h => h.player === human);
+  $("reviewBtn").style.display = (over && hasMine) ? "" : "none";
+}
+
 // ---------- Game flow ----------
 function pickCell(ev) {
   const rect = cv.getBoundingClientRect();
@@ -499,50 +614,99 @@ function pickCell(ev) {
   return r * game.n + c;
 }
 
-function finish() {
-  over = true; updateScores();
+function endGame(msg, info, redPct) {
+  over = true; busy = false;
+  setEval(redPct); updateScores(); updateButtons(); draw();
+  setStatus(msg, info);
+}
+
+function finishNatural() {
   const d = game.cap(human) - game.cap(-human);
-  setStatus(d > 0 ? "You win! 🎉" : d < 0 ? "The bot wins." : "It's a draw.",
-            `Final captures: Red ${game.cap(1)} – Blue ${game.cap(-1)}`);
-  draw();
+  endGame(d > 0 ? "You win! 🎉" : d < 0 ? "The bot wins." : "It's a draw.",
+          `Final captures: Red ${game.cap(1)} – Blue ${game.cap(-1)}`, redPctOf(game));
 }
 
 async function botTurn() {
   const my = ++token;
-  busy = true; updateScores();
+  busy = true; updateScores(); updateButtons();
   const sims = +$("simSel").value, bar = $("bar"), barI = $("barI");
   setStatus("Bot is thinking…", "");
   if (sims > 0) { bar.style.display = "block"; barI.style.width = "0"; }
   await tick();
   const res = await chooseMove(game, net, sims, (f) => { if (my === token) barI.style.width = (f * 100) + "%"; });
   bar.style.display = "none";
-  if (my !== token) return;              // game was reset meanwhile
+  if (my !== token) return;                       // game was reset meanwhile
+
+  const botChance = (res.value + 1) / 2;          // the bot's own estimate for itself
+  lowCount = (botChance < RESIGN_BELOW && game.moves >= 8) ? lowCount + 1 : 0;
+  if (lowCount >= 2) {                            // two low readings in a row -> resign
+    endGame("Bot resigns — you win! 🎉",
+            `It estimated only ${Math.round(botChance * 100)}% winning chances.`, human === 1 ? 1 : 0);
+    return;
+  }
+
+  history.push({ before: game.copy(), a: res.move, player: game.player });
   game.play(res.move);
   busy = false;
-  const pct = Math.round((res.value + 1) * 50);
-  if (game.isOver()) { finish(); return; }
-  updateScores(); draw();
-  setStatus("Your move.", `Bot's estimate of its own chances: ${pct}%`);
+  if (game.isOver()) { finishNatural(); return; }
+  setEval(redPctOf(game)); updateScores(); updateButtons(); draw();
+  setStatus("Your move.", `Bot's estimate of its own chances: ${Math.round(botChance * 100)}%`);
 }
 
 async function humanMove(a) {
-  game.play(a); draw(); updateScores();
-  if (game.isOver()) { finish(); return; }
+  history.push({ before: game.copy(), a, player: game.player });
+  game.play(a);
+  if (game.isOver()) { updateScores(); finishNatural(); return; }
+  setEval(redPctOf(game)); draw(); updateScores();
   await botTurn();
+}
+
+async function offerDraw() {
+  if (!canAct()) return;
+  const my = ++token;
+  busy = true; updateButtons();
+  setStatus("You offered a draw… the bot is considering it.", "");
+  await tick();
+  const res = await chooseMove(game, net, Math.min(+$("simSel").value, 100), null);
+  if (my !== token) return;
+  const botChance = (-res.value + 1) / 2;         // res.value is for the side to move (you)
+  busy = false;
+  if (botChance < DRAW_ACCEPT_BELOW) {
+    endGame("Draw agreed.", `The bot accepted – it rated its own chances at ${Math.round(botChance * 100)}%.`, 0.5);
+  } else {
+    drawBlockUntil = game.moves + 2;
+    updateButtons();
+    setStatus("The bot declines the draw. Your move.", `It rates its own chances at ${Math.round(botChance * 100)}%.`);
+  }
+}
+
+function resign() {
+  if (!canAct()) return;
+  const b = $("resignBtn");
+  if (!resignTimer) {                              // first click arms it
+    b.textContent = "Click again to resign"; b.classList.add("danger");
+    resignTimer = setTimeout(resetResign, 3000);
+    return;
+  }
+  resetResign();
+  endGame("You resigned. The bot wins.", "", human === 1 ? 0 : 1);
 }
 
 function newGame() {
   token++; busy = false; over = false; hover = -1;
+  reviewing = false; review = null; history = []; lowCount = 0; drawBlockUntil = 0;
+  $("review").style.display = "none"; $("rvLive").style.display = "none";
+  $("reviewBtn").disabled = false; $("bar").style.display = "none";
   human = +$("sideSel").value;
   game = new Game(net.n);
-  layout(); draw(); updateScores();
+  layout(); setEval(redPctOf(game)); draw(); updateScores(); updateButtons();
   if (game.player !== human) botTurn();
   else setStatus("Your move.", `Board ${net.n}×${net.n} · bot trained for ${net.iteration} iterations`);
 }
 
 async function selectBot(file) {
   $("newBtn").disabled = true; $("botSel").disabled = true;
-  token++; busy = true;
+  token++; busy = true; updateButtons();
   setStatus(`Loading ${label(file)}…`, "");
   try {
     net = await loadNet(file);
@@ -554,10 +718,104 @@ async function selectBot(file) {
   newGame();
 }
 
+// ---------- Game review ----------
+const GRADES = [["best", 0.5, "Best"], ["excellent", 3, "Excellent"], ["good", 8, "Good"],
+                ["inaccuracy", 15, "Inaccuracy"], ["mistake", 30, "Mistake"], ["blunder", Infinity, "Blunder"]];
+function gradeOf(loss) {
+  for (const [key, max, lab] of GRADES) if (loss <= max) return { key, label: lab };
+}
+
+async function analyseMove(h) {
+  const r = await chooseMove(h.before, net, REVIEW_SIMS, null);
+  const root = r.root, a = h.a, best = r.move;
+  const bestQ = root.N[best] > 0 ? root.W[best] / root.N[best] : r.value;
+  let playedQ;
+  if (a === best) playedQ = bestQ;
+  else if (root.N[a] >= 4) playedQ = root.W[a] / root.N[a];
+  else {
+    const st = h.before.copy(); st.play(a);
+    if (!st.hasMoves()) playedQ = -st.result(st.player);
+    else playedQ = -(await chooseMove(st, net, Math.round(REVIEW_SIMS / 2), null)).value;
+  }
+  const loss = a === best ? 0 : Math.max(0, (bestQ - playedQ) * 50);   // in win-chance points
+  const grade = a === best ? { key: "best", label: "Best" } : gradeOf(loss);
+  const bestPct = (bestQ + 1) * 50, playedPct = Math.min(bestPct, (playedQ + 1) * 50);
+  return {
+    before: h.before, a, best, player: h.player, loss, grade,
+    acc: 100 * Math.exp(-loss / 20), bestPct, playedPct,
+    redBefore: h.player === 1 ? bestPct / 100 : 1 - bestPct / 100,
+    moveNo: Math.floor(h.before.moves / 2) + 1,
+  };
+}
+
+async function runReview() {
+  const mine = history.filter(h => h.player === human);
+  if (!mine.length) return;
+  const my = token;
+  $("review").style.display = ""; $("rvBody").style.display = "none";
+  $("reviewBtn").disabled = true;
+  review = null; reviewing = false;
+  const bar = $("bar"), barI = $("barI");
+  bar.style.display = "block";
+  const items = [];
+  for (let i = 0; i < mine.length; i++) {
+    $("rvStatus").textContent = `Analysing your moves… ${i + 1} / ${mine.length}`;
+    barI.style.width = (i / mine.length * 100) + "%";
+    await tick();
+    items.push(await analyseMove(mine[i]));
+    if (my !== token) return;                     // new game started meanwhile
+  }
+  bar.style.display = "none";
+  review = { items, idx: 0 };
+  $("rvStatus").textContent = "";
+  const acc = items.reduce((s, x) => s + x.acc, 0) / items.length;
+  $("rvSummary").innerHTML = `Your accuracy: <b>${acc.toFixed(1)}%</b> over ${items.length} moves`;
+  const counts = {};
+  for (const x of items) counts[x.grade.key] = (counts[x.grade.key] || 0) + 1;
+  $("rvChips").innerHTML = GRADES.filter(([k]) => counts[k])
+    .map(([k, , lab]) => `<span class="chip g-${k}">${counts[k]} ${lab}</span>`).join("");
+  $("rvList").innerHTML = items.map((x, i) =>
+    `<div data-i="${i}"><span>${x.moveNo}. ${coord(x.a, x.before.n)}</span>` +
+    `<span class="tag t-${x.grade.key}">${x.grade.label}${x.loss >= 0.5 ? ` (−${x.loss.toFixed(0)}%)` : ""}</span></div>`).join("");
+  $("rvBody").style.display = ""; $("rvLive").style.display = "";
+  // start on the biggest mistake if there was one, otherwise the first move
+  let worst = 0;
+  items.forEach((x, i) => { if (x.loss > items[worst].loss) worst = i; });
+  showReview(items[worst].loss >= 3 ? worst : 0);
+  cv.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function showReview(i) {
+  if (!review) return;
+  review.idx = Math.max(0, Math.min(review.items.length - 1, i));
+  reviewing = true;
+  const it = review.items[review.idx], n = it.before.n;
+  $("rvPos").textContent = `Move ${review.idx + 1} of ${review.items.length}`;
+  const a = coord(it.a, n), b = coord(it.best, n);
+  $("rvDetail").innerHTML =
+    `You played <b>${a}</b> — <b class="t-${it.grade.key}">${it.grade.label}</b>. ` +
+    (it.a === it.best
+      ? "That was also the bot's top choice."
+      : `The bot would have played <b>${b}</b> (dashed green ring): about ${Math.round(it.bestPct)}% winning chances ` +
+        `for you with that, versus ${Math.round(it.playedPct)}% after your move.`);
+  [...$("rvList").children].forEach((el, k) => el.classList.toggle("sel", k === review.idx));
+  const sel = $("rvList").children[review.idx];
+  if (sel) sel.scrollIntoView({ block: "nearest" });
+  setEval(it.redBefore);
+  draw();
+}
+
+function showFinal() {
+  reviewing = false;
+  if (game) { setEval(redPctOf(game)); }
+  draw();
+}
+
+// ---------- Events ----------
 cv.addEventListener("mousemove", (e) => { if (!game) return; const h = pickCell(e); if (h !== hover) { hover = h; draw(); } });
 cv.addEventListener("mouseleave", () => { hover = -1; draw(); });
 cv.addEventListener("click", (e) => {
-  if (!game || busy || over || game.player !== human) return;
+  if (!canAct() || reviewing) return;
   const a = pickCell(e);
   if (a < 0 || game.board[a] !== 0 || game.dead[a]) return;
   humanMove(a);
@@ -565,6 +823,15 @@ cv.addEventListener("click", (e) => {
 $("newBtn").addEventListener("click", () => net && newGame());
 $("sideSel").addEventListener("change", () => net && newGame());
 $("botSel").addEventListener("change", (e) => selectBot(e.target.value));
+$("drawBtn").addEventListener("click", offerDraw);
+$("resignBtn").addEventListener("click", resign);
+$("reviewBtn").addEventListener("click", runReview);
+$("rvPrev").addEventListener("click", () => showReview(review.idx - 1));
+$("rvNext").addEventListener("click", () => showReview(review.idx + 1));
+$("rvFinal").addEventListener("click", showFinal);
+$("rvList").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-i]"); if (row) { showReview(+row.dataset.i); cv.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+});
 window.addEventListener("resize", () => { layout(); draw(); });
 
 (async function init() {
@@ -572,8 +839,7 @@ window.addEventListener("resize", () => { layout(); draw(); });
     botFiles = await listBots();
     const sel = $("botSel"); sel.innerHTML = "";
     for (const f of botFiles) { const o = document.createElement("option"); o.value = f; o.textContent = label(f); sel.appendChild(o); }
-    // default to the most recent bot
-    sel.value = botFiles[botFiles.length - 1];
+    sel.value = botFiles[botFiles.length - 1];     // default to the most recent bot
     sel.disabled = false;
     selectBot(sel.value);
   } catch (e) {
